@@ -15,24 +15,34 @@ export function hasEmptySlot(starters: string[]): boolean {
 }
 
 /**
- * A starter is only a confirmed mistake if he was already Out/NA in a
- * snapshot captured BEFORE his team's game day. A same-day (or later)
- * snapshot is ambiguous — he may have gotten hurt during the game itself —
- * so it's deliberately not counted (false negatives preferred over
- * accusing a manager of something that wasn't their fault).
+ * A starter is a mistake if he was Out/NA and we have no reason to believe
+ * it happened during/after his own game. We only have a reason to believe
+ * that when we actually had visibility on him BEFORE his game day (some
+ * snapshot — any status — captured earlier) and that pre-game snapshot
+ * wasn't already Out/NA: that's the one case where the data can tell "he
+ * got hurt during the game" apart from "he was already out."
+ *
+ * If we never captured anything before game day (the poller started
+ * tracking mid-week, or the schedule lookup failed), we have no basis for
+ * that distinction at all, so we fall back to the simple rule: any Out/NA
+ * snapshot counts, regardless of when it was captured. That's a blind spot,
+ * not evidence of innocence — it shouldn't quietly clear the flag.
  *
  * Dates are compared as plain UTC calendar days (captured_at's date vs.
  * Sleeper's schedule date, which has no time-of-day at all — see
- * lib/schedule.ts). Since every US time zone sits behind UTC, this can only
- * push a truly-before-kickoff snapshot into looking "same day" (one more
- * false negative) — never the reverse — so it can't turn an ambiguous/
- * post-kickoff snapshot into a false "confirmed" mistake.
+ * lib/schedule.ts).
  */
 export function wasConfirmedInactiveBeforeGame(
   snapshots: { status: string; captured_at: string }[],
   gameDate: string | null,
 ): boolean {
-  if (!gameDate) return false;
+  const wasEverInactive = snapshots.some((s) => INACTIVE_STATUSES.includes(s.status));
+  if (!wasEverInactive) return false;
+  if (!gameDate) return true;
+
+  const hadPreGameVisibility = snapshots.some((s) => s.captured_at.slice(0, 10) < gameDate);
+  if (!hadPreGameVisibility) return true;
+
   return snapshots.some(
     (s) => INACTIVE_STATUSES.includes(s.status) && s.captured_at.slice(0, 10) < gameDate,
   );
@@ -139,7 +149,7 @@ export async function computeLeagueFlags(
       const snapshotRows = db
         .prepare(
           `SELECT player_id, status, captured_at FROM player_status_snapshots
-           WHERE season = ? AND week = ? AND status IN ('Out', 'NA')
+           WHERE season = ? AND week = ?
            AND player_id IN (${placeholders})`,
         )
         .all(season, lineup.week, ...starters) as {
