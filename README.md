@@ -1,36 +1,40 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Commish Assistant
 
-## Getting Started
+Ferramenta local para comissários de ligas do Sleeper acompanharem quem está de fato participando — e quem só está "de corpo presente".
 
-First, run the development server:
+## Como rodar
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Abra [http://localhost:3000](http://localhost:3000), vá em **Configurações**, informe seu username do Sleeper e clique em **Sincronizar agora**.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Deixe o servidor rodando durante os dias de jogo: um poller interno captura o status de lesão dos jogadores a cada 2 horas (ver `lib/poller.ts`), o que alimenta o alerta de "escalou jogador inativo". O intervalo é de propósito conservador — o endpoint da Sleeper usado retorna a base inteira de jogadores, então polling agressivo arrisca throttling.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Critério de participação
 
-## Learn More
+Por manager, combinamos cinco sinais (ver `lib/flags.ts`):
 
-To learn more about Next.js, take a look at the following resources:
+- Lineup sem alterações por várias semanas seguidas
+- Zero transações (waivers/adds/drops/trades) no mesmo período
+- Escalou jogador em bye week como titular
+- Escalou jogador com status OUT ou NA (inativo) como titular
+- Deixou uma posição titular vazia no lineup
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Bye week, lineup histórico e transações são avaliados desde a semana 1 da temporada (dado que a API do Sleeper já entrega retroativamente). Posição vazia também vale desde a semana 1, já que o dado já está salvo no histórico de lineups.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+O alerta de jogador inativo (OUT/NA) só vale a partir do momento em que a aplicação começa a rodar, pois o Sleeper não expõe histórico de status de lesão — só o valor atual, capturado sozinho pelo poller a cada 30 minutos. Para não acusar um manager de um erro que não foi dele, o alerta só dispara se o status inativo já tiver sido capturado **antes do dia do jogo** do time do jogador (comparado contra o calendário da NFL, buscado num endpoint não-documentado da Sleeper — ver `lib/schedule.ts`). Se o status só aparece no mesmo dia do jogo ou depois, é tratado como ambíguo (pode ter sido uma lesão em campo) e não conta como erro.
 
-## Deploy on Vercel
+Os limiares (quantas semanas de omissão viram "suspeito" ou "não participando") estão fixos em `lib/flags.ts`.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Dados
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- SQLite local em `data/commish.sqlite` (`node:sqlite`, sem dependência nativa) — ignorado pelo git.
+- Escopo: só a temporada atual, sem histórico de temporadas passadas.
+- Uso local apenas — sem deploy, sem autenticação.
+
+## Atualizando o calendário de bye weeks
+
+`lib/byeWeeks.ts` tem os bye weeks fixos da temporada 2026. Ao virar a temporada, atualize `BYE_WEEK_SEASON` e a tabela `BYE_WEEKS_2026` com o novo calendário oficial da NFL.
