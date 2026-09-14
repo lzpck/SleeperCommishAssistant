@@ -30,6 +30,7 @@ function LeagueDashboard({ leagueId }: { leagueId: string }) {
   const [data, setData] = useState<ApiResponse | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     let ignore = false;
@@ -46,6 +47,35 @@ function LeagueDashboard({ leagueId }: { leagueId: string }) {
       ignore = true;
     };
   }, [leagueId]);
+
+  async function submitReview(
+    rosterId: number,
+    week: number,
+    playerId: string,
+    decision: "confirmed" | "clear",
+  ) {
+    setReviewError(null);
+    try {
+      const postRes = await fetch(`/api/leagues/${leagueId}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rosterId, week, playerId, decision }),
+      });
+      if (!postRes.ok) {
+        throw new Error(`Falha ao salvar (status ${postRes.status}).`);
+      }
+      const res = await fetch(`/api/leagues/${leagueId}`);
+      if (!res.ok) {
+        throw new Error(`Falha ao atualizar (status ${res.status}).`);
+      }
+      const json = (await res.json()) as ApiResponse;
+      setData(json);
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : "Não foi possível salvar a revisão.",
+      );
+    }
+  }
 
   const loading = !data && !notFound;
 
@@ -75,6 +105,11 @@ function LeagueDashboard({ leagueId }: { leagueId: string }) {
 
   return (
     <div className="space-y-6">
+      {reviewError && (
+        <div className="rounded-xl border border-inactive/30 bg-inactive-soft px-4 py-2 text-sm text-inactive">
+          {reviewError}
+        </div>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
@@ -164,6 +199,53 @@ function LeagueDashboard({ leagueId }: { leagueId: string }) {
                       </li>
                     ))}
                   </ul>
+
+                  {manager.pendingReviewStarters.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-border">
+                      <p className="text-xs font-medium text-suspicious">
+                        Revisão pendente — não dá pra saber se já estava fora antes do jogo:
+                      </p>
+                      {manager.pendingReviewStarters.map((item) => (
+                        <div
+                          key={`${item.week}-${item.playerId}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2"
+                        >
+                          <span className="text-foreground">
+                            {item.playerName} — semana {item.week}
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() =>
+                                submitReview(
+                                  manager.rosterId,
+                                  item.week,
+                                  item.playerId,
+                                  "confirmed",
+                                )
+                              }
+                              className="rounded-full border border-inactive/30 bg-inactive-soft px-3 py-1 text-xs text-inactive"
+                            >
+                              Já estava Out
+                            </button>
+                            <button
+                              onClick={() =>
+                                submitReview(
+                                  manager.rosterId,
+                                  item.week,
+                                  item.playerId,
+                                  "clear",
+                                )
+                              }
+                              className="rounded-full border border-ok/30 bg-ok-soft px-3 py-1 text-xs text-ok"
+                            >
+                              Não foi erro
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2 border-t border-border">
                     <Stat label="Semanas rastreadas" value={manager.weeksTracked} />
                     <Stat

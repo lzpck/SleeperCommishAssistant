@@ -11,21 +11,42 @@ declare global {
   var __commishPollerStarted: boolean | undefined;
 }
 
+// Sleeper stamps a player's metadata with "injury_override_<season_type>_<season>_<week>"
+// keys whenever a commissioner/league override marked them Out in a prior
+// week — evidence the injury predates today, regardless of which season/week
+// the key names (Sleeper doesn't always clear stale ones). Used as a cold-start
+// signal in lib/flags.ts when we have no pre-game snapshot to compare dates against.
+function hasInjuryOverrideHistory(metadata: Record<string, string> | null): boolean {
+  if (!metadata) return false;
+  return Object.keys(metadata).some((key) => key.startsWith("injury_override_"));
+}
+
 async function pollPlayerStatuses(): Promise<void> {
   try {
     const [players, state] = await Promise.all([getAllPlayers(), getNflState()]);
     const db = getDb();
     const capturedAt = new Date().toISOString();
     const insert = db.prepare(
-      `INSERT OR IGNORE INTO player_status_snapshots (player_id, season, week, status, captured_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO player_status_snapshots
+         (player_id, season, week, status, captured_at, injury_notes, injury_body_part, news_updated, has_injury_override_history)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     db.exec("BEGIN");
     try {
       for (const player of Object.values(players)) {
         const status = player.injury_status;
         if (!status || !player.player_id) continue;
-        insert.run(player.player_id, state.season, state.week, status, capturedAt);
+        insert.run(
+          player.player_id,
+          state.season,
+          state.week,
+          status,
+          capturedAt,
+          player.injury_notes,
+          player.injury_body_part,
+          player.news_updated,
+          hasInjuryOverrideHistory(player.metadata) ? 1 : 0,
+        );
       }
       db.exec("COMMIT");
     } catch (err) {

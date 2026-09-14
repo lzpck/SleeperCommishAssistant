@@ -57,6 +57,10 @@ export type SleeperPlayer = {
   team: string | null;
   injury_status: string | null;
   status: string | null;
+  injury_notes: string | null;
+  injury_body_part: string | null;
+  news_updated: number | null;
+  metadata: Record<string, string> | null;
 };
 
 export type SleeperNflState = {
@@ -76,6 +80,20 @@ export type SleeperScheduleGame = {
 
 export type FlagLevel = "ok" | "suspicious" | "inactive";
 
+/**
+ * Whether a starter's Out/NA status could be confidently pinned to before
+ * their own kickoff: "confirmed" (real mistake), "clear" (not a mistake —
+ * never inactive, or inactive only after game day), or "needs_review" (the
+ * data can't tell — a human has to look, see lib/flags.ts).
+ */
+export type InactiveVerdict = "confirmed" | "clear" | "needs_review";
+
+export type PendingReviewStarter = {
+  week: number;
+  playerId: string;
+  playerName: string;
+};
+
 export type ManagerFlag = {
   leagueId: string;
   rosterId: number;
@@ -90,5 +108,6 @@ export type ManagerFlag = {
   transactionsTotal: number;
   byeStarterWeeks: number[];
   inactiveStarterWeeks: number[];
+  pendingReviewStarters: PendingReviewStarter[];
   emptyStarterWeeks: number[];
 };
