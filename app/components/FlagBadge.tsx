@@ -8,13 +8,15 @@ const STYLES: Record<FlagLevel, { label: string; icon: IconName; classes: string
 };
 
 // Icon + label so status never relies on color alone.
-export default function FlagBadge({ level }: { level: FlagLevel }) {
+export default function FlagBadge({ level, large = false }: { level: FlagLevel; large?: boolean }) {
   const style = STYLES[level];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium ${style.classes}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border font-medium ${
+        large ? "px-3 py-1 text-sm" : "px-2.5 py-0.5 text-xs"
+      } ${style.classes}`}
     >
-      <Icon name={style.icon} size={12} />
+      <Icon name={style.icon} size={large ? 14 : 12} />
       {style.label}
     </span>
   );
