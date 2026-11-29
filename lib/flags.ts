@@ -3,10 +3,9 @@ import { getJudgedBeforeWeek } from "./config";
 import { getByeWeek } from "./byeWeeks";
 import { getPlayerName, getPlayerTeamAtWeek } from "./players";
 import { getTeamGameDate } from "./schedule";
+import { INACTIVE_STATIC_WEEKS, SUSPICIOUS_STATIC_WEEKS } from "./thresholds";
 import type { FlagLevel, InactiveStarterReview, InactiveVerdict, ManagerFlag } from "./types";
 
-const INACTIVE_STATIC_WEEKS = 3;
-const SUSPICIOUS_STATIC_WEEKS = 2;
 const RECENT_TRANSACTION_WINDOW = INACTIVE_STATIC_WEEKS;
 
 const INACTIVE_STATUSES = ["Out", "NA"];
