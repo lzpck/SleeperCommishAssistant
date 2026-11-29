@@ -1,6 +1,7 @@
 import { getDb } from "./db";
 import { getConfigValue, setConfigValue } from "./config";
-import { ensurePlayersCache } from "./players";
+import { ensurePlayersCache, ensureWeekTeams } from "./players";
+import { trackedSql } from "./leagues";
 import {
   getLeagueMatchups,
   getLeagueRosters,
@@ -17,7 +18,31 @@ export type SyncResult = {
   leaguesSynced: number;
 };
 
-export async function syncAll(): Promise<SyncResult> {
+// The app runs on demand, so an open dashboard and the 2h poller can both ask
+// for a sync at once; share one in-flight run instead of racing writes.
+declare global {
+  var __commishSyncInFlight: Promise<SyncResult> | undefined;
+}
+
+export function syncAll(): Promise<SyncResult> {
+  globalThis.__commishSyncInFlight ??= runSync().finally(() => {
+    globalThis.__commishSyncInFlight = undefined;
+  });
+  return globalThis.__commishSyncInFlight;
+}
+
+// 90min, not 2h: the 2h poller tick must find the previous sync already stale.
+const STALE_AFTER_MS = 90 * 60 * 1000;
+
+/** Syncs only when the last successful sync is older than 90min; no-op before first setup. */
+export async function syncIfStale(): Promise<SyncResult | null> {
+  if (!getConfigValue("sleeper_username")) return null;
+  const last = Number(getConfigValue("last_sync_at"));
+  if (last && Date.now() - last < STALE_AFTER_MS) return null;
+  return syncAll();
+}
+
+async function runSync(): Promise<SyncResult> {
   const username = getConfigValue("sleeper_username");
   if (!username) {
     throw new Error("Nenhum username do Sleeper configurado.");
@@ -35,22 +60,31 @@ export async function syncAll(): Promise<SyncResult> {
   const now = new Date().toISOString();
 
   await ensurePlayersCache();
+  await ensureWeekTeams(season, currentWeek);
 
+  let leaguesSynced = 0;
   for (const league of leagues) {
+    // One cheap call tells us whether this is your league; hidden ones stop there.
+    const leagueUsers = await getLeagueUsers(league.league_id);
+    const isCommissioner = leagueUsers.some(
+      (u) => u.user_id === user.user_id && u.is_owner,
+    );
+
     const existing = db
       .prepare("SELECT tracking_started_at FROM leagues WHERE league_id = ?")
       .get(league.league_id) as { tracking_started_at: string } | undefined;
     const trackingStartedAt = existing?.tracking_started_at ?? now;
 
     db.prepare(
-      `INSERT INTO leagues (league_id, name, season, total_rosters, avatar, tracking_started_at, last_synced_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO leagues (league_id, name, season, total_rosters, avatar, tracking_started_at, last_synced_at, is_commissioner)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(league_id) DO UPDATE SET
          name = excluded.name,
          season = excluded.season,
          total_rosters = excluded.total_rosters,
          avatar = excluded.avatar,
-         last_synced_at = excluded.last_synced_at`,
+         last_synced_at = excluded.last_synced_at,
+         is_commissioner = excluded.is_commissioner`,
     ).run(
       league.league_id,
       league.name,
@@ -59,23 +93,32 @@ export async function syncAll(): Promise<SyncResult> {
       league.avatar,
       trackingStartedAt,
       now,
+      isCommissioner ? 1 : 0,
     );
 
-    const [leagueUsers, rosters] = await Promise.all([
-      getLeagueUsers(league.league_id),
-      getLeagueRosters(league.league_id),
-    ]);
+    const tracked = db
+      .prepare(`SELECT 1 FROM leagues WHERE league_id = ? AND ${trackedSql()}`)
+      .get(league.league_id);
+    if (!tracked) continue;
+    leaguesSynced++;
+
+    const rosters = await getLeagueRosters(league.league_id);
     const usersById = new Map(leagueUsers.map((u) => [u.user_id, u]));
 
     const upsertManager = db.prepare(
-      `INSERT INTO managers (league_id, roster_id, owner_id, username, display_name, avatar, team_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO managers (league_id, roster_id, owner_id, username, display_name, avatar, team_name, wins, losses, ties, fpts, players)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(league_id, roster_id) DO UPDATE SET
          owner_id = excluded.owner_id,
          username = excluded.username,
          display_name = excluded.display_name,
          avatar = excluded.avatar,
-         team_name = excluded.team_name`,
+         team_name = excluded.team_name,
+         wins = excluded.wins,
+         losses = excluded.losses,
+         ties = excluded.ties,
+         fpts = excluded.fpts,
+         players = excluded.players`,
     );
 
     for (const roster of rosters) {
@@ -90,6 +133,11 @@ export async function syncAll(): Promise<SyncResult> {
         owner?.display_name ?? "Desconhecido",
         owner?.avatar ?? null,
         teamName,
+        roster.settings?.wins ?? null,
+        roster.settings?.losses ?? null,
+        roster.settings?.ties ?? null,
+        roster.settings ? (roster.settings.fpts ?? 0) + (roster.settings.fpts_decimal ?? 0) / 100 : null,
+        JSON.stringify(roster.players ?? []),
       );
     }
 
@@ -138,5 +186,8 @@ export async function syncAll(): Promise<SyncResult> {
     }
   }
 
-  return { season, currentWeek, leaguesSynced: leagues.length };
+  setConfigValue("nfl_week", String(currentWeek));
+  setConfigValue("last_sync_at", String(Date.now()));
+
+  return { season, currentWeek, leaguesSynced };
 }

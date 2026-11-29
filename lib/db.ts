@@ -60,6 +60,15 @@ CREATE TABLE IF NOT EXISTS players_static (
   updated_at TEXT NOT NULL
 );
 
+-- Team a player was on in a finished week (players_static only holds the current team).
+CREATE TABLE IF NOT EXISTS player_week_team (
+  season TEXT NOT NULL,
+  week INTEGER NOT NULL,
+  player_id TEXT NOT NULL,
+  team TEXT NOT NULL,
+  PRIMARY KEY (season, week, player_id)
+);
+
 CREATE TABLE IF NOT EXISTS player_status_snapshots (
   player_id TEXT NOT NULL,
   season TEXT NOT NULL,
@@ -79,28 +88,70 @@ CREATE TABLE IF NOT EXISTS flag_overrides (
   decided_at TEXT NOT NULL,
   PRIMARY KEY (league_id, roster_id, season, week, player_id)
 );
+
+CREATE TABLE IF NOT EXISTS player_verdicts (
+  season TEXT NOT NULL,
+  week INTEGER NOT NULL,
+  player_id TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  decided_at TEXT NOT NULL,
+  PRIMARY KEY (season, week, player_id)
+);
 `;
 
-// player_status_snapshots predates these columns; existing databases need
-// them added in place rather than recreated (SQLite has no
-// "ADD COLUMN IF NOT EXISTS", so check PRAGMA table_info first).
-const SNAPSHOT_COLUMNS: [string, string][] = [
-  ["injury_notes", "TEXT"],
-  ["injury_body_part", "TEXT"],
-  ["news_updated", "INTEGER"],
-  ["has_injury_override_history", "INTEGER"],
-];
+// These tables predate these columns; existing databases need them added in
+// place rather than recreated (SQLite has no "ADD COLUMN IF NOT EXISTS", so
+// check PRAGMA table_info first). Returns whether any column was added.
+const ADDED_COLUMNS: Record<string, [string, string][]> = {
+  player_status_snapshots: [
+    ["injury_notes", "TEXT"],
+    ["injury_body_part", "TEXT"],
+    ["news_updated", "INTEGER"],
+    ["has_injury_override_history", "INTEGER"],
+  ],
+  // NULL = unknown until the next sync; tracked is the user's manual override.
+  leagues: [
+    ["is_commissioner", "INTEGER"],
+    ["tracked", "INTEGER"],
+  ],
+  managers: [
+    ["wins", "INTEGER"],
+    ["losses", "INTEGER"],
+    ["ties", "INTEGER"],
+    ["fpts", "REAL"],
+    ["players", "TEXT"],
+  ],
+};
 
-function migrateSnapshotColumns(db: DatabaseSync): void {
-  const existing = db
-    .prepare("PRAGMA table_info(player_status_snapshots)")
-    .all() as { name: string }[];
+function addMissingColumns(db: DatabaseSync, table: string): boolean {
+  const existing = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   const existingNames = new Set(existing.map((c) => c.name));
-  for (const [name, definition] of SNAPSHOT_COLUMNS) {
+  let added = false;
+  for (const [name, definition] of ADDED_COLUMNS[table]) {
     if (!existingNames.has(name)) {
-      db.exec(`ALTER TABLE player_status_snapshots ADD COLUMN ${name} ${definition}`);
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+      added = true;
     }
   }
+  return added;
+}
+
+/**
+ * Verdicts used to be per (league, roster, week, player); they are now one per
+ * (season, week, player). A group whose rosters disagree is dropped on purpose
+ * so it comes back as pending for a single fresh decision. Idempotent.
+ */
+export function migrateOverridesToVerdicts(db: DatabaseSync): void {
+  const hasOld = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'flag_overrides'")
+    .get();
+  if (!hasOld) return;
+  db.exec(
+    `INSERT OR IGNORE INTO player_verdicts (season, week, player_id, decision, decided_at)
+     SELECT season, week, player_id, MIN(decision), MAX(decided_at)
+     FROM flag_overrides GROUP BY season, week, player_id
+     HAVING COUNT(DISTINCT decision) = 1`,
+  );
 }
 
 declare global {
@@ -114,7 +165,12 @@ function createConnection(): DatabaseSync {
   const db = new DatabaseSync(DB_PATH);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec(SCHEMA);
-  migrateSnapshotColumns(db);
+  addMissingColumns(db, "player_status_snapshots");
+  // The first sync after this upgrade must run now to learn which leagues are yours and fill record/roster.
+  if ([addMissingColumns(db, "leagues"), addMissingColumns(db, "managers")].some(Boolean)) {
+    db.exec("DELETE FROM config WHERE key = 'last_sync_at'");
+  }
+  migrateOverridesToVerdicts(db);
   return db;
 }
 

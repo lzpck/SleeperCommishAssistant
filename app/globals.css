@@ -1,20 +1,49 @@
 @import "tailwindcss";
 
-:root {
-  --background: #0b0d12;
-  --surface: #12151c;
-  --surface-elevated: #171b24;
-  --border: #232834;
-  --foreground: #e7e9ee;
-  --muted: #8b93a3;
-  --accent: #6d5efc;
-  --accent-soft: #6d5efc26;
+/* Tokens: see design-system/commish-assistant/MASTER.md. Dark is the default. */
+:root,
+:root[data-theme="dark"] {
+  --background: #0b1020;
+  --surface: #111830;
+  --surface-elevated: #172040;
+  --border: #25304f;
+  --foreground: #e8ecf6;
+  --muted: #94a3b8;
+  --primary: #2563eb;
+  --primary-text: #60a5fa;
+  --on-primary: #ffffff;
+  --accent: #a78bfa; /* review queue only: never shares a hue with a status */
+  --accent-soft: #a78bfa26;
   --ok: #34d399;
   --ok-soft: #34d39926;
   --suspicious: #fbbf24;
   --suspicious-soft: #fbbf2426;
   --inactive: #f87171;
   --inactive-soft: #f8717126;
+  --ring: #60a5fa;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --background: #f8fafc;
+  --surface: #ffffff;
+  --surface-elevated: #eef2f9;
+  --border: #d5deee;
+  --foreground: #0f172a;
+  --muted: #475569;
+  --primary: #1e40af;
+  --primary-text: #1e40af;
+  --on-primary: #ffffff;
+  --accent: #6d28d9;
+  --accent-soft: #6d28d91f;
+  --ok: #047857;
+  --ok-soft: #04785726;
+  --suspicious: #92400e;
+  --suspicious-soft: #92400e1f;
+  --inactive: #b91c1c;
+  --inactive-soft: #b91c1c26;
+  --ring: #1e40af;
+  color-scheme: light;
 }
 
 @theme inline {
@@ -24,6 +53,9 @@
   --color-border: var(--border);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
+  --color-primary: var(--primary);
+  --color-primary-text: var(--primary-text);
+  --color-on-primary: var(--on-primary);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
   --color-ok: var(--ok);
@@ -32,24 +64,62 @@
   --color-suspicious-soft: var(--suspicious-soft);
   --color-inactive: var(--inactive);
   --color-inactive-soft: var(--inactive-soft);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-ring: var(--ring);
+  --font-sans: var(--font-fira-sans);
+  --font-mono: var(--font-fira-code);
 }
 
 * {
   border-color: var(--border);
 }
 
-html {
-  color-scheme: dark;
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-body {
-  background:
-    radial-gradient(1200px 600px at 10% -10%, #6d5efc14, transparent),
-    radial-gradient(1000px 500px at 90% 0%, #34d39912, transparent),
-    var(--background);
+p {
+  text-wrap: pretty;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+@keyframes pulse-soft {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+button,
+a,
+select,
+summary,
+label[for],
+input[type="checkbox"] {
+  cursor: pointer;
+}
+
+/* Native option lists don't inherit the select's font or theme colors on their own. */
+option,
+optgroup {
+  font-family: var(--font-fira-sans), system-ui, sans-serif;
+  background-color: var(--surface);
   color: var(--foreground);
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 ::selection {
@@ -69,4 +139,13 @@ body {
 ::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

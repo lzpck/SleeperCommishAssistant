@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifyInactiveStarter, hasEmptySlot, hasKnownPriorInjurySignal } from "./flags";
+import { classifyInactiveStarter, describeInjurySignal, hasEmptySlot } from "./flags";
 
 function snap(
   status: string,
@@ -46,9 +46,9 @@ test("classifyInactiveStarter: clear for unrelated statuses like Questionable", 
   assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "clear");
 });
 
-test("classifyInactiveStarter: unknown game date with a known-prior-injury signal — confirmed", () => {
+test("classifyInactiveStarter: unknown game date is always needs_review, even with an injury signal", () => {
   const snapshots = [snap("Out", "2025-09-01T10:00:00.000Z", { injury_notes: "Surgery" })];
-  assert.equal(classifyInactiveStarter(snapshots, null), "confirmed");
+  assert.equal(classifyInactiveStarter(snapshots, null), "needs_review");
 });
 
 test("classifyInactiveStarter: unknown game date with no signal at all — needs_review, not blind trust", () => {
@@ -64,13 +64,15 @@ test("classifyInactiveStarter: confirmed if ANY snapshot predates the game, even
   assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "confirmed");
 });
 
-test("classifyInactiveStarter: cold start with a known-prior-injury signal (e.g. Sleeper's injury_notes/override history) — confirmed", () => {
-  // The Brock Bowers case: tracking only started after his game, but Sleeper's
-  // own player data shows a documented, pre-existing injury.
+test("classifyInactiveStarter: cold start with an injury signal (e.g. Sleeper's injury_notes) still needs_review, not auto-confirmed", () => {
+  // The Brock Bowers case: tracking only started after his game, and Sleeper's
+  // player data shows a documented injury — but a same-day injury_notes entry
+  // looks identical whether the injury predates kickoff or just happened, so
+  // this can no longer auto-confirm on the signal alone.
   const snapshots = [
     snap("Out", "2025-09-08T10:00:00.000Z", { injury_notes: "Surgery" }),
   ];
-  assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "confirmed");
+  assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "needs_review");
 });
 
 test("classifyInactiveStarter: cold start with no signal at all — needs_review, not blind trust", () => {
@@ -80,11 +82,21 @@ test("classifyInactiveStarter: cold start with no signal at all — needs_review
   assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "needs_review");
 });
 
-test("classifyInactiveStarter: cold start signal also recognized via injury_override history alone", () => {
+test("classifyInactiveStarter: cold start after an in-game injury (Myles Garrett case) — needs_review, not auto-confirmed", () => {
+  // Garrett played real snaps and got hurt mid-game; Sleeper filled in
+  // injury_notes the same day. A same-day note is not proof the injury
+  // predates kickoff, so this must not be treated as a pre-game inactive.
+  const snapshots = [
+    snap("Out", "2025-09-07T20:00:00.000Z", { injury_notes: "Ankle - left, in-game injury" }),
+  ];
+  assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "needs_review");
+});
+
+test("classifyInactiveStarter: cold start signal via injury_override history alone also stays needs_review", () => {
   const snapshots = [
     snap("Out", "2025-09-08T10:00:00.000Z", { has_injury_override_history: true }),
   ];
-  assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "confirmed");
+  assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "needs_review");
 });
 
 test("classifyInactiveStarter: had pre-game visibility and it never showed Out/NA at all — clear", () => {
@@ -97,27 +109,27 @@ test("classifyInactiveStarter: no Out/NA status ever seen at all — clear", () 
   assert.equal(classifyInactiveStarter(snapshots, "2025-09-07"), "clear");
 });
 
-test("hasKnownPriorInjurySignal: true when an inactive snapshot carries injury_notes", () => {
+test("describeInjurySignal: returns a hint quoting injury_notes when an inactive snapshot carries it", () => {
   const snapshots = [snap("Out", "2025-09-08T10:00:00.000Z", { injury_notes: "Knee - Meniscus" })];
-  assert.equal(hasKnownPriorInjurySignal(snapshots), true);
+  assert.match(describeInjurySignal(snapshots) ?? "", /Knee - Meniscus/);
 });
 
-test("hasKnownPriorInjurySignal: true when an inactive snapshot carries override history", () => {
+test("describeInjurySignal: returns a hint when an inactive snapshot carries override history", () => {
   const snapshots = [snap("Out", "2025-09-08T10:00:00.000Z", { has_injury_override_history: true })];
-  assert.equal(hasKnownPriorInjurySignal(snapshots), true);
+  assert.notEqual(describeInjurySignal(snapshots), null);
 });
 
-test("hasKnownPriorInjurySignal: false when the signal is only on a non-inactive snapshot", () => {
+test("describeInjurySignal: null when the signal is only on a non-inactive snapshot", () => {
   const snapshots = [
     snap("Questionable", "2025-09-05T10:00:00.000Z", { injury_notes: "Ankle" }),
     snap("Out", "2025-09-08T10:00:00.000Z"),
   ];
-  assert.equal(hasKnownPriorInjurySignal(snapshots), false);
+  assert.equal(describeInjurySignal(snapshots), null);
 });
 
-test("hasKnownPriorInjurySignal: false with no notes and no override history", () => {
+test("describeInjurySignal: null with no notes and no override history", () => {
   const snapshots = [snap("Out", "2025-09-08T10:00:00.000Z")];
-  assert.equal(hasKnownPriorInjurySignal(snapshots), false);
+  assert.equal(describeInjurySignal(snapshots), null);
 });
 
 test("hasEmptySlot: true when a starter slot is the '0' placeholder", () => {

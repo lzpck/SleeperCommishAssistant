@@ -1,8 +1,9 @@
 import { getDb } from "./db";
+import { getJudgedBeforeWeek } from "./config";
 import { getByeWeek } from "./byeWeeks";
-import { getPlayerName, getPlayerTeam } from "./players";
+import { getPlayerName, getPlayerTeamAtWeek } from "./players";
 import { getTeamGameDate } from "./schedule";
-import type { FlagLevel, InactiveVerdict, ManagerFlag, PendingReviewStarter } from "./types";
+import type { FlagLevel, InactiveStarterReview, InactiveVerdict, ManagerFlag } from "./types";
 
 const INACTIVE_STATIC_WEEKS = 3;
 const SUSPICIOUS_STATIC_WEEKS = 2;
@@ -22,20 +23,28 @@ export type StatusSnapshot = {
 };
 
 /**
- * A best-effort proxy for "this Out/NA was already known before today",
- * used only when the snapshot timeline itself can't settle the question
- * (see classifyInactiveStarter). injury_notes being set, or a prior
- * injury_override key surviving in Sleeper's player metadata, means the
- * league already had a documented injury on file — not something that
- * just happened. Its absence doesn't prove the opposite, which is why
- * callers treat "no signal" as "needs_review", not "clear".
+ * A human-facing hint for the review queue, not a classification signal:
+ * injury_notes being set, or a prior injury_override key surviving in
+ * Sleeper's player metadata, might mean the injury was already documented
+ * before today — or it might just be Sleeper filling in the notes for an
+ * injury that happened today. Nothing here is dated precisely enough to
+ * tell those apart (see classifyInactiveStarter's cold-start case), so a
+ * commissioner reads this as context, not as proof.
  */
-export function hasKnownPriorInjurySignal(snapshots: StatusSnapshot[]): boolean {
-  return snapshots.some(
-    (s) =>
-      INACTIVE_STATUSES.includes(s.status) &&
-      (s.injury_notes !== null || s.has_injury_override_history),
+export function describeInjurySignal(snapshots: StatusSnapshot[]): string | null {
+  const withNotes = snapshots.find(
+    (s) => INACTIVE_STATUSES.includes(s.status) && s.injury_notes !== null,
   );
+  if (withNotes) return `Sleeper registra nota de lesão: "${withNotes.injury_notes}".`;
+
+  const withOverrideHistory = snapshots.some(
+    (s) => INACTIVE_STATUSES.includes(s.status) && s.has_injury_override_history,
+  );
+  if (withOverrideHistory) {
+    return "Sleeper indica histórico de override de lesão em semana anterior.";
+  }
+
+  return null;
 }
 
 /**
@@ -46,15 +55,20 @@ export function hasKnownPriorInjurySignal(snapshots: StatusSnapshot[]): boolean 
  *   mid-game injury looks like, so this is deliberately not treated as proof
  *   either way (see "needs_review" below, since b15a517/Q4 this is no
  *   longer silently cleared).
- * - "confirmed": we saw an Out/NA snapshot dated before game day (real
- *   pre-game visibility), or — when we have none at all — Sleeper's own
- *   data shows a documented prior injury (hasKnownPriorInjurySignal).
+ * - "confirmed": we saw an Out/NA snapshot dated before game day — real
+ *   pre-game visibility, the only evidence strong enough to auto-confirm.
  * - "needs_review": the data can't settle it either way. This covers two
  *   distinct blind spots: (1) we had pre-game visibility but the Out/NA
  *   only appeared same-day-or-later, and (2) true cold start — no snapshot
  *   predates game day at all (schedule lookup failed, or tracking only
- *   started after the game) — with no injury signal to fall back on.
- *   A commissioner resolves these manually (see flag_overrides in lib/db.ts).
+ *   started after the game). Cold start never auto-confirms, even when
+ *   Sleeper's data carries an injury signal (describeInjurySignal): a
+ *   player who took real snaps and got hurt mid-game (e.g. Myles Garrett)
+ *   gets his injury_notes filled in same-day too, and that's indistinguishable
+ *   from a genuinely pre-existing documented injury without a dated signal
+ *   we don't have. A commissioner resolves these manually (see
+ *   player_verdicts in lib/db.ts), with describeInjurySignal's hint as
+ *   context, not as an automatic answer.
  *
  * Dates are compared as plain UTC calendar days (captured_at's date vs.
  * Sleeper's schedule date, which has no time-of-day at all — see
@@ -67,17 +81,14 @@ export function classifyInactiveStarter(
   const wasEverInactive = snapshots.some((s) => INACTIVE_STATUSES.includes(s.status));
   if (!wasEverInactive) return "clear";
 
-  if (gameDate) {
-    const hadPreGameVisibility = snapshots.some((s) => s.captured_at.slice(0, 10) < gameDate);
-    if (hadPreGameVisibility) {
-      const confirmedPreGame = snapshots.some(
-        (s) => INACTIVE_STATUSES.includes(s.status) && s.captured_at.slice(0, 10) < gameDate,
-      );
-      return confirmedPreGame ? "confirmed" : "needs_review";
-    }
-  }
+  const hadPreGameVisibility =
+    gameDate !== null && snapshots.some((s) => s.captured_at.slice(0, 10) < gameDate);
+  if (!hadPreGameVisibility) return "needs_review";
 
-  return hasKnownPriorInjurySignal(snapshots) ? "confirmed" : "needs_review";
+  const confirmedPreGame = snapshots.some(
+    (s) => INACTIVE_STATUSES.includes(s.status) && s.captured_at.slice(0, 10) < gameDate!,
+  );
+  return confirmedPreGame ? "confirmed" : "needs_review";
 }
 
 type ManagerRow = {
@@ -86,6 +97,10 @@ type ManagerRow = {
   display_name: string;
   team_name: string;
   avatar: string | null;
+  wins: number | null;
+  losses: number | null;
+  ties: number | null;
+  fpts: number | null;
 };
 
 type LineupRow = {
@@ -123,24 +138,35 @@ export async function computeLeagueFlags(
   season: string,
 ): Promise<ManagerFlag[]> {
   const db = getDb();
+  // Until Monday the current week's lineup is still editable, so judging it flags
+  // bye/empty starters managers may yet fix. Before the first sync nothing is cut off.
+  const finishedBefore = getJudgedBeforeWeek() ?? Number.MAX_SAFE_INTEGER;
 
   const managers = db
     .prepare(
-      `SELECT roster_id, owner_id, display_name, team_name, avatar
+      `SELECT roster_id, owner_id, display_name, team_name, avatar, wins, losses, ties, fpts
        FROM managers WHERE league_id = ? ORDER BY team_name`,
     )
     .all(leagueId) as ManagerRow[];
 
   const results: ManagerFlag[] = [];
 
+  // One verdict per player-week, shared by every manager and league.
+  const verdictRows = db
+    .prepare("SELECT week, player_id, decision FROM player_verdicts WHERE season = ?")
+    .all(season) as { week: number; player_id: string; decision: InactiveVerdict }[];
+  const overrides = new Map(
+    verdictRows.map((row) => [`${row.week}:${row.player_id}`, row.decision]),
+  );
+
   for (const manager of managers) {
     const lineups = db
       .prepare(
         `SELECT week, starters FROM weekly_lineups
-         WHERE league_id = ? AND roster_id = ? AND starters != '[]'
+         WHERE league_id = ? AND roster_id = ? AND starters != '[]' AND week < ?
          ORDER BY week ASC`,
       )
-      .all(leagueId, manager.roster_id) as LineupRow[];
+      .all(leagueId, manager.roster_id, finishedBefore) as LineupRow[];
 
     const allTransactions = db
       .prepare(`SELECT week, roster_ids FROM transactions WHERE league_id = ?`)
@@ -162,29 +188,15 @@ export async function computeLeagueFlags(
       const starters = JSON.parse(lineup.starters) as string[];
       const hasBye = starters.some((playerId) => {
         if (!playerId || playerId === "0") return false;
-        const team = getPlayerTeam(playerId);
+        const team = getPlayerTeamAtWeek(season, playerId, lineup.week);
         const bye = getByeWeek(team);
         return bye !== null && bye === lineup.week;
       });
       if (hasBye) byeStarterWeeks.push(lineup.week);
     }
 
-    const overrideRows = db
-      .prepare(
-        `SELECT week, player_id, decision FROM flag_overrides
-         WHERE league_id = ? AND roster_id = ? AND season = ?`,
-      )
-      .all(leagueId, manager.roster_id, season) as {
-      week: number;
-      player_id: string;
-      decision: InactiveVerdict;
-    }[];
-    const overrides = new Map(
-      overrideRows.map((row) => [`${row.week}:${row.player_id}`, row.decision]),
-    );
-
     const inactiveStarterWeeks: number[] = [];
-    const pendingReviewStarters: PendingReviewStarter[] = [];
+    const reviewStarters: InactiveStarterReview[] = [];
     const emptyStarterWeeks: number[] = [];
     for (const lineup of lineups) {
       const allStarters = JSON.parse(lineup.starters) as string[];
@@ -225,17 +237,19 @@ export async function computeLeagueFlags(
         const override = overrides.get(`${lineup.week}:${playerId}`);
         let verdict = override;
         if (!verdict) {
-          const team = getPlayerTeam(playerId);
+          const team = getPlayerTeamAtWeek(season, playerId, lineup.week);
           const gameDate = await getTeamGameDate(season, lineup.week, team);
           verdict = classifyInactiveStarter(snapshots, gameDate);
         }
 
         if (verdict === "confirmed") weekConfirmed = true;
-        if (verdict === "needs_review") {
-          pendingReviewStarters.push({
+        if (verdict === "confirmed" || verdict === "needs_review") {
+          reviewStarters.push({
             week: lineup.week,
             playerId,
             playerName: getPlayerName(playerId),
+            verdict,
+            hint: describeInjurySignal(snapshots),
           });
         }
       }
@@ -276,6 +290,7 @@ export async function computeLeagueFlags(
       );
     }
 
+    const pendingReviewStarters = reviewStarters.filter((r) => r.verdict === "needs_review");
     if (pendingReviewStarters.length > 0) {
       if (level === "ok") level = "suspicious";
       const players = pendingReviewStarters
@@ -315,8 +330,13 @@ export async function computeLeagueFlags(
       transactionsTotal: managerTransactions.length,
       byeStarterWeeks,
       inactiveStarterWeeks,
-      pendingReviewStarters,
+      reviewStarters,
       emptyStarterWeeks,
+      trackedWeeks: lineups.map((l) => l.week),
+      wins: manager.wins,
+      losses: manager.losses,
+      ties: manager.ties,
+      fpts: manager.fpts,
     });
   }
 
@@ -327,32 +347,43 @@ export async function computeLeagueFlags(
 }
 
 /**
- * Records the commissioner's manual call on a "needs_review" starter,
- * permanently overriding whatever classifyInactiveStarter computes for that
- * exact (league, roster, season, week, player) from then on.
+ * Finished weeks with no status snapshot at all (the app was off), so every
+ * Out/NA there falls to manual review.
+ * shortcut: a single snapshot counts as coverage even if captured after kickoff.
  */
-export function setFlagOverride(params: {
-  leagueId: string;
-  rosterId: number;
+export function getUncoveredWeeks(season: string): number[] {
+  const finishedBefore = getJudgedBeforeWeek();
+  if (!finishedBefore) return [];
+  const covered = new Set(
+    (
+      getDb()
+        .prepare("SELECT DISTINCT week FROM player_status_snapshots WHERE season = ?")
+        .all(season) as { week: number }[]
+    ).map((r) => r.week),
+  );
+  const weeks: number[] = [];
+  for (let w = 1; w < finishedBefore; w++) if (!covered.has(w)) weeks.push(w);
+  return weeks;
+}
+
+/**
+ * Records the commissioner's manual call on a player-week, permanently
+ * overriding whatever classifyInactiveStarter computes for every manager
+ * who started that player that week.
+ */
+export function setPlayerVerdict(params: {
   season: string;
   week: number;
   playerId: string;
   decision: Extract<InactiveVerdict, "confirmed" | "clear">;
 }): void {
-  const db = getDb();
-  db.prepare(
-    `INSERT INTO flag_overrides (league_id, roster_id, season, week, player_id, decision, decided_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(league_id, roster_id, season, week, player_id) DO UPDATE SET
-       decision = excluded.decision,
-       decided_at = excluded.decided_at`,
-  ).run(
-    params.leagueId,
-    params.rosterId,
-    params.season,
-    params.week,
-    params.playerId,
-    params.decision,
-    new Date().toISOString(),
-  );
+  getDb()
+    .prepare(
+      `INSERT INTO player_verdicts (season, week, player_id, decision, decided_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(season, week, player_id) DO UPDATE SET
+         decision = excluded.decision,
+         decided_at = excluded.decided_at`,
+    )
+    .run(params.season, params.week, params.playerId, params.decision, new Date().toISOString());
 }

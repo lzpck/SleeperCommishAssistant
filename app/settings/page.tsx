@@ -1,37 +1,41 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import Icon from "@/app/components/Icon";
+import { useOverview } from "@/app/components/OverviewProvider";
+import ThemeToggle from "@/app/components/ThemeToggle";
 
 type League = {
   league_id: string;
   name: string;
   season: string;
+  is_commissioner: number | null;
+  tracked: number;
 };
 
+const card = "space-y-4 rounded-xl border border-border bg-surface p-5";
+
 export default function SettingsPage() {
-  const router = useRouter();
+  const { reload, sync, syncing } = useOverview();
   const [username, setUsername] = useState("");
   const [savedUsername, setSavedUsername] = useState<string | null>(null);
   const [leagues, setLeagues] = useState<League[]>([]);
   const [saving, setSaving] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function loadLeagues() {
+    const res = await fetch("/api/leagues?all=1");
+    setLeagues(((await res.json()) as { leagues: League[] }).leagues);
+  }
 
   useEffect(() => {
     void (async () => {
-      const [configRes, leaguesRes] = await Promise.all([
-        fetch("/api/config"),
-        fetch("/api/leagues"),
-      ]);
-      const config = (await configRes.json()) as { username: string | null };
-      const leaguesData = (await leaguesRes.json()) as { leagues: League[] };
+      const config = (await (await fetch("/api/config")).json()) as { username: string | null };
       if (config.username) {
         setSavedUsername(config.username);
         setUsername(config.username);
       }
-      setLeagues(leaguesData.leagues);
+      await loadLeagues();
     })();
   }, []);
 
@@ -58,128 +62,123 @@ export default function SettingsPage() {
   }
 
   async function handleSync() {
-    setSyncing(true);
-    setMessage(null);
     setError(null);
-    try {
-      const res = await fetch("/api/sync", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Falha ao sincronizar.");
-        return;
-      }
-      setMessage(
-        `${data.leaguesSynced} liga(s) encontrada(s) para a temporada ${data.season} (semana ${data.currentWeek}).`,
-      );
-      const leaguesRes = await fetch("/api/leagues");
-      const leaguesData = (await leaguesRes.json()) as { leagues: League[] };
-      setLeagues(leaguesData.leagues);
-      if (leaguesData.leagues.length > 0) {
-        router.refresh();
-      }
-    } catch {
-      setError("Falha ao conectar com a API do Sleeper.");
-    } finally {
-      setSyncing(false);
+    await sync();
+    await loadLeagues();
+  }
+
+  async function toggleTracked(league: League) {
+    const tracked = !league.tracked;
+    const res = await fetch(`/api/leagues/${league.league_id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tracked }),
+    });
+    if (!res.ok) {
+      setError("Não foi possível atualizar a liga.");
+      return;
     }
+    setLeagues((prev) => prev.map((l) => (l.league_id === league.league_id ? { ...l, tracked: tracked ? 1 : 0 } : l)));
+    await reload();
   }
 
   return (
-    <div className="max-w-xl mx-auto space-y-8">
+    <div className="mx-auto max-w-2xl space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Configurações</h1>
-        <p className="text-muted text-sm mt-1">
-          Conecte seu username do Sleeper para descobrir suas ligas
-          automaticamente.
-        </p>
+        <h1 className="text-[28px] font-semibold leading-tight tracking-tight">Configurações</h1>
+        <p className="mt-1 text-sm text-muted">Conecte seu username do Sleeper e escolha quais ligas acompanhar.</p>
       </div>
 
-      <form
-        onSubmit={handleSaveUsername}
-        className="rounded-2xl border border-border bg-surface p-5 space-y-3"
-      >
-        <label className="block text-sm font-medium text-foreground">
+      {error && (
+        <p role="alert" className="flex items-center gap-2 rounded-xl border border-inactive/30 bg-inactive-soft px-4 py-2 text-sm text-inactive">
+          <Icon name="alert" /> {error}
+        </p>
+      )}
+
+      <form onSubmit={handleSaveUsername} className={card}>
+        <label htmlFor="username" className="block text-sm font-medium">
           Username do Sleeper
         </label>
         <div className="flex gap-2">
           <input
+            id="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             placeholder="ex: leandromedeiros"
-            className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-2 text-sm outline-none focus:border-accent transition-colors"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-2 text-base outline-none transition-colors focus:border-ring"
           />
           <button
             type="submit"
             disabled={saving}
-            className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {saving ? "Salvando…" : "Salvar"}
           </button>
         </div>
-        {error && <p className="text-sm text-inactive">{error}</p>}
       </form>
 
       {savedUsername && (
-        <div className="rounded-2xl border border-border bg-surface p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+        <section className={card}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-medium text-foreground">
-                Buscar ligas de <span className="text-accent">{savedUsername}</span>
-              </h2>
-              <p className="text-sm text-muted mt-0.5">
-                Isso busca ligas, times, escalações e transações da temporada
-                atual direto na API do Sleeper.
+              <h2 className="text-xl font-semibold">Ligas de {savedUsername}</h2>
+              <p className="mt-0.5 text-sm text-muted">
+                Só as ligas em que você é comissário vêm marcadas. Ligas desmarcadas não são sincronizadas.
               </p>
             </div>
             <button
               onClick={handleSync}
               disabled={syncing}
-              className="shrink-0 inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-opacity hover:opacity-90 disabled:opacity-50"
             >
+              <Icon name="refresh" className={syncing ? "animate-spin" : ""} />
               {syncing ? "Buscando…" : "Sincronizar agora"}
             </button>
           </div>
 
-          {message && <p className="text-sm text-ok">{message}</p>}
-
           {leagues.length > 0 && (
             <ul className="divide-y divide-border">
               {leagues.map((league) => (
-                <li key={league.league_id} className="py-2.5">
-                  <a
-                    href={`/leagues/${league.league_id}`}
-                    className="flex items-center justify-between text-sm hover:text-accent transition-colors"
-                  >
-                    <span>{league.name}</span>
-                    <span className="text-muted">{league.season} →</span>
-                  </a>
+                <li key={league.league_id} className="flex items-center justify-between gap-3 py-2.5">
+                  <label htmlFor={`l-${league.league_id}`} className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+                    <span className={`truncate ${league.tracked ? "" : "text-muted"}`}>{league.name}</span>
+                    {league.is_commissioner === 0 && (
+                      <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-xs text-muted">não é sua</span>
+                    )}
+                  </label>
+                  <input
+                    id={`l-${league.league_id}`}
+                    type="checkbox"
+                    checked={!!league.tracked}
+                    onChange={() => toggleTracked(league)}
+                    className="h-5 w-5 accent-[var(--primary)]"
+                  />
                 </li>
               ))}
             </ul>
           )}
-        </div>
+        </section>
       )}
 
-      <div className="rounded-2xl border border-border bg-surface p-5 text-sm text-muted space-y-2">
-        <p className="font-medium text-foreground">Como funciona</p>
+      <section className={card}>
+        <h2 className="text-xl font-semibold">Aparência</h2>
+        <ThemeToggle />
+      </section>
+
+      <section className="space-y-2 rounded-xl border border-border bg-surface p-5 text-sm text-muted">
+        <h2 className="text-base font-medium text-foreground">Como funciona</h2>
         <p>
-          Transações, escalações e jogadores em bye são avaliados desde a
-          semana 1 da temporada atual — esse dado já existe na API do Sleeper.
+          Transações, escalações e jogadores em bye são avaliados desde a semana 1 da temporada atual — esse dado já
+          existe na API do Sleeper.
         </p>
         <p>
-          O aviso de &quot;jogador inativo (OUT/NA)&quot; só passa a valer a
-          partir de agora: o Sleeper não guarda histórico de status de lesão,
-          então a aplicação captura isso sozinha a cada 2 horas enquanto
-          estiver rodando. Para não acusar injustamente quem escalou um
-          jogador que se machucou durante a própria partida, só conta como
-          erro quando o status já estava OUT/NA antes do dia do jogo do time
-          dele.
+          O aviso de jogador inativo (OUT/NA) só passa a valer a partir de agora: o Sleeper não guarda histórico de
+          status de lesão, então a aplicação captura isso sozinha a cada 2 horas enquanto estiver rodando. Só conta
+          como erro quando o status já estava OUT/NA antes do dia do jogo do time dele; os casos ambíguos vão para a
+          página Revisões.
         </p>
-        <p>
-          Também avisamos quando o manager deixou uma posição titular vazia
-          no lineup — isso já vale desde a semana 1.
-        </p>
-      </div>
+        <p>Também avisamos quando o manager deixou uma posição titular vazia no lineup.</p>
+      </section>
     </div>
   );
 }

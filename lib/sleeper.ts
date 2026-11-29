@@ -65,6 +65,16 @@ export function getAllPlayers() {
 }
 
 /**
+ * Undocumented Sleeper endpoint: one row per player who appeared for a team that
+ * week, with the team he played for then. Teams on bye have no rows.
+ */
+export function getWeekPlayerTeams(season: string, week: number) {
+  return fetchJson<{ player_id: string; team: string | null }[]>(
+    `https://api.sleeper.com/stats/nfl/${season}/${week}?season_type=regular`,
+  );
+}
+
+/**
  * Undocumented Sleeper endpoint (not under /v1, not in the official API docs).
  * Gives per-game date (no time-of-day) — used to tell "already Out before
  * kickoff" apart from "hurt during the game". Could change without notice.

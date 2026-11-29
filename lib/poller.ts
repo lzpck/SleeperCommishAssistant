@@ -1,5 +1,6 @@
 import { getDb } from "./db";
 import { getAllPlayers, getNflState } from "./sleeper";
+import { syncIfStale } from "./sync";
 
 // Sleeper's /players/nfl payload is huge (thousands of players); polling it
 // too often risks throttling. Injury statuses update a few times a day
@@ -58,6 +59,14 @@ async function pollPlayerStatuses(): Promise<void> {
     );
   } catch (err) {
     console.error("[poller] falha ao capturar snapshot de status", err);
+  }
+
+  // Keep lineups fresh while the server is up, so a weekend without opening
+  // the dashboard doesn't leave stale starters behind.
+  try {
+    await syncIfStale();
+  } catch (err) {
+    console.error("[poller] falha ao sincronizar ligas", err);
   }
 }
 

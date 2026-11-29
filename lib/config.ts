@@ -16,6 +16,26 @@ export function setConfigValue(key: string, value: string): void {
   ).run(key, value);
 }
 
+/** NFL week as of the last sync; weeks before it are finished and safe to judge. */
+export function getNflWeek(): number | null {
+  const value = Number(getConfigValue("nfl_week"));
+  return value > 0 ? value : null;
+}
+
+/**
+ * Weeks strictly below this are judged. The current week joins from Monday
+ * (local time) on: Thu-Sun games are locked by then, and Sleeper only rolls
+ * the week over around Tuesday/Wednesday.
+ * shortcut: Monday-night players can still change, and lineup edits made on
+ * Monday for the bye/empty checks are judged as they stand; upgrade if that bites.
+ */
+export function getJudgedBeforeWeek(): number | null {
+  const week = getNflWeek();
+  if (!week) return null;
+  const day = new Date().getDay();
+  return day >= 1 && day <= 3 ? week + 1 : week;
+}
+
 export function getSleeperUsername(): string | null {
   return getConfigValue("sleeper_username");
 }

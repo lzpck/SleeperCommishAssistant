@@ -22,6 +22,7 @@ export type SleeperRoster = {
   players: string[] | null;
   starters: string[] | null;
   metadata: Record<string, string> | null;
+  settings?: { wins?: number; losses?: number; ties?: number; fpts?: number; fpts_decimal?: number };
 };
 
 export type SleeperLeagueUser = {
@@ -30,6 +31,7 @@ export type SleeperLeagueUser = {
   display_name: string;
   avatar: string | null;
   metadata: { team_name?: string } | null;
+  is_owner?: boolean;
 };
 
 export type SleeperMatchup = {
@@ -88,10 +90,19 @@ export type FlagLevel = "ok" | "suspicious" | "inactive";
  */
 export type InactiveVerdict = "confirmed" | "clear" | "needs_review";
 
-export type PendingReviewStarter = {
+/**
+ * A single starter week whose Out/NA verdict is contestable by the
+ * commissioner — "confirmed" (real pre-game visibility) or "needs_review"
+ * (ambiguous, cold start). Both stay actionable in the UI (see
+ * lib/flags.ts's classifyInactiveStarter); once overridden, an item stops
+ * appearing here entirely.
+ */
+export type InactiveStarterReview = {
   week: number;
   playerId: string;
   playerName: string;
+  verdict: Extract<InactiveVerdict, "confirmed" | "needs_review">;
+  hint: string | null;
 };
 
 export type ManagerFlag = {
@@ -108,6 +119,66 @@ export type ManagerFlag = {
   transactionsTotal: number;
   byeStarterWeeks: number[];
   inactiveStarterWeeks: number[];
-  pendingReviewStarters: PendingReviewStarter[];
+  reviewStarters: InactiveStarterReview[];
   emptyStarterWeeks: number[];
+  /** Judged weeks that have a lineup on record, for the profile timeline. */
+  trackedWeeks: number[];
+  wins: number | null;
+  losses: number | null;
+  ties: number | null;
+  fpts: number | null;
 };
+
+export type RosterPlayer = {
+  playerId: string;
+  name: string;
+  position: string | null;
+  team: string | null;
+};
+
+export type LeagueOverview = {
+  leagueId: string;
+  name: string;
+  season: string;
+  counts: Record<FlagLevel, number>;
+  pendingReviews: number;
+  lastSyncedAt: string | null;
+};
+
+/** A manager the commissioner should look at, flattened across leagues for the home screen. */
+export type AttentionItem = {
+  leagueId: string;
+  leagueName: string;
+  rosterId: number;
+  displayName: string;
+  teamName: string;
+  avatar: string | null;
+  level: Exclude<FlagLevel, "ok">;
+  /** Strongest signal, the first reason computed in lib/flags.ts. */
+  reason: string;
+};
+
+export type Overview = {
+  leagues: LeagueOverview[];
+  /** Non-ok managers, inactive first, capped for the home screen. */
+  attention: AttentionItem[];
+  /** Total non-ok managers before the cap. */
+  attentionTotal: number;
+  pendingReviews: number;
+  lastSyncAt: number | null;
+  nflWeek: number | null;
+};
+
+export type ReviewGroup = {
+  season: string;
+  week: number;
+  playerId: string;
+  playerName: string;
+  verdict: Extract<InactiveVerdict, "confirmed" | "needs_review" | "clear">;
+  /** "manual" once the commissioner decided; "auto" when the data alone settled it. */
+  source: "auto" | "manual";
+  hint: string | null;
+  affected: { leagueId: string; leagueName: string; rosterId: number; teamName: string }[];
+};
+
+export type ReviewQueue = { pending: ReviewGroup[]; decided: ReviewGroup[] };
