@@ -1,10 +1,11 @@
+import type { DatabaseSync } from "node:sqlite";
 import { getDb } from "./db";
 import { getJudgedBeforeWeek } from "./config";
 import { getByeWeek } from "./byeWeeks";
 import { getPlayerName, getPlayerTeamAtWeek } from "./players";
 import { getTeamGameDate } from "./schedule";
 import { INACTIVE_STATIC_WEEKS, SUSPICIOUS_STATIC_WEEKS } from "./thresholds";
-import type { FlagLevel, InactiveStarterReview, InactiveVerdict, ManagerFlag } from "./types";
+import type { FlagLevel, InactiveStarterReview, InactiveVerdict, ManagerFlag, ReviewEvidence } from "./types";
 
 const RECENT_TRANSACTION_WINDOW = INACTIVE_STATIC_WEEKS;
 
@@ -88,6 +89,17 @@ export function classifyInactiveStarter(
     (s) => INACTIVE_STATUSES.includes(s.status) && s.captured_at.slice(0, 10) < gameDate!,
   );
   return confirmedPreGame ? "confirmed" : "needs_review";
+}
+
+export function buildEvidence(snapshots: StatusSnapshot[], gameDate: string | null): ReviewEvidence {
+  const byTime = [...snapshots].sort((a, b) => a.captured_at.localeCompare(b.captured_at));
+  const firstOut = byTime.find((s) => INACTIVE_STATUSES.includes(s.status));
+  return {
+    gameDate,
+    firstSeenAt: byTime[0].captured_at,
+    firstOutAt: firstOut?.captured_at ?? null,
+    outStatus: firstOut?.status ?? null,
+  };
 }
 
 type ManagerRow = {
@@ -234,12 +246,11 @@ export async function computeLeagueFlags(
       let weekConfirmed = false;
       for (const [playerId, snapshots] of snapshotsByPlayer) {
         const override = overrides.get(`${lineup.week}:${playerId}`);
-        let verdict = override;
-        if (!verdict) {
-          const team = getPlayerTeamAtWeek(season, playerId, lineup.week);
-          const gameDate = await getTeamGameDate(season, lineup.week, team);
-          verdict = classifyInactiveStarter(snapshots, gameDate);
-        }
+        // A manual decision needs neither classification nor the (network-backed) schedule.
+        const gameDate = override
+          ? null
+          : await getTeamGameDate(season, lineup.week, getPlayerTeamAtWeek(season, playerId, lineup.week));
+        const verdict = override ?? classifyInactiveStarter(snapshots, gameDate);
 
         if (verdict === "confirmed") weekConfirmed = true;
         if (verdict === "confirmed" || verdict === "needs_review") {
@@ -249,6 +260,7 @@ export async function computeLeagueFlags(
             playerName: getPlayerName(playerId),
             verdict,
             hint: describeInjurySignal(snapshots),
+            evidence: override ? null : buildEvidence(snapshots, gameDate),
           });
         }
       }
@@ -363,6 +375,20 @@ export function getUncoveredWeeks(season: string): number[] {
   const weeks: number[] = [];
   for (let w = 1; w < finishedBefore; w++) if (!covered.has(w)) weeks.push(w);
   return weeks;
+}
+
+/**
+ * Sends a player-week back to the pending queue. Legacy flag_overrides rows go
+ * too: migrateOverridesToVerdicts re-copies them on every startup.
+ */
+export function clearPlayerVerdict(
+  params: { season: string; week: number; playerId: string },
+  db: DatabaseSync = getDb(),
+): void {
+  const args = [params.season, params.week, params.playerId];
+  db.prepare("DELETE FROM player_verdicts WHERE season = ? AND week = ? AND player_id = ?").run(...args);
+  const hasOld = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'flag_overrides'").get();
+  if (hasOld) db.prepare("DELETE FROM flag_overrides WHERE season = ? AND week = ? AND player_id = ?").run(...args);
 }
 
 /**

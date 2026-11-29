@@ -97,12 +97,22 @@ export type InactiveVerdict = "confirmed" | "clear" | "needs_review";
  * lib/flags.ts's classifyInactiveStarter); once overridden, an item stops
  * appearing here entirely.
  */
+/** What we actually saw, so the commissioner can judge without leaving the queue. */
+export type ReviewEvidence = {
+  /** Sleeper's game day (YYYY-MM-DD), null when the schedule lookup failed. */
+  gameDate: string | null;
+  firstSeenAt: string;
+  firstOutAt: string | null;
+  outStatus: string | null;
+};
+
 export type InactiveStarterReview = {
   week: number;
   playerId: string;
   playerName: string;
   verdict: Extract<InactiveVerdict, "confirmed" | "needs_review">;
   hint: string | null;
+  evidence?: ReviewEvidence | null;
 };
 
 export type ManagerFlag = {
@@ -178,6 +188,9 @@ export type ReviewGroup = {
   /** "manual" once the commissioner decided; "auto" when the data alone settled it. */
   source: "auto" | "manual";
   hint: string | null;
+  evidence: ReviewEvidence | null;
+  /** ISO time of the commissioner's decision, null while pending or auto-settled. */
+  decidedAt: string | null;
   affected: { leagueId: string; leagueName: string; rosterId: number; teamName: string }[];
 };
 

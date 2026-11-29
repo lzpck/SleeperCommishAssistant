@@ -29,6 +29,8 @@ export async function getReviewQueue(): Promise<ReviewQueue> {
           verdict: r.verdict,
           source: "auto" as const,
           hint: r.hint,
+          evidence: r.evidence ?? null,
+          decidedAt: null,
           affected: [],
         };
         group.affected.push({
@@ -43,8 +45,8 @@ export async function getReviewQueue(): Promise<ReviewQueue> {
   }
 
   const verdicts = db
-    .prepare("SELECT season, week, player_id, decision FROM player_verdicts")
-    .all() as { season: string; week: number; player_id: string; decision: InactiveVerdict }[];
+    .prepare("SELECT season, week, player_id, decision, decided_at FROM player_verdicts")
+    .all() as { season: string; week: number; player_id: string; decision: InactiveVerdict; decided_at: string }[];
   const lineupOwners = db.prepare(
     `SELECT l.league_id AS leagueId, lg.name AS leagueName, l.roster_id AS rosterId, m.team_name AS teamName
      FROM weekly_lineups l
@@ -58,6 +60,7 @@ export async function getReviewQueue(): Promise<ReviewQueue> {
     const group = groups.get(key);
     if (group) {
       group.source = "manual";
+      group.decidedAt = v.decided_at;
       continue;
     }
     // A "clear" verdict hides the starter from flags, so find who started him directly.
@@ -71,6 +74,8 @@ export async function getReviewQueue(): Promise<ReviewQueue> {
       verdict: v.decision as ReviewGroup["verdict"],
       source: "manual",
       hint: null,
+      evidence: null,
+      decidedAt: v.decided_at,
       affected,
     });
   }

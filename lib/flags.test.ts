@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifyInactiveStarter, describeInjurySignal, hasEmptySlot } from "./flags";
+import { DatabaseSync } from "node:sqlite";
+import { migrateOverridesToVerdicts } from "./db";
+import { buildEvidence, classifyInactiveStarter, clearPlayerVerdict, describeInjurySignal, hasEmptySlot } from "./flags";
 
 function snap(
   status: string,
@@ -142,4 +144,30 @@ test("hasEmptySlot: false when every slot is filled", () => {
 
 test("hasEmptySlot: false for an empty starters array", () => {
   assert.equal(hasEmptySlot([]), false);
+});
+
+test("buildEvidence: first sighting, and first Out/NA with its status", () => {
+  assert.deepEqual(
+    buildEvidence(
+      [snap("Out", "2026-11-08T10:00:00Z"), snap("Active", "2026-11-06T10:00:00Z")],
+      "2026-11-08",
+    ),
+    { gameDate: "2026-11-08", firstSeenAt: "2026-11-06T10:00:00Z", firstOutAt: "2026-11-08T10:00:00Z", outStatus: "Out" },
+  );
+});
+
+test("clearPlayerVerdict: also drops the legacy row the startup migration would copy back", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE flag_overrides (league_id TEXT, roster_id INTEGER, season TEXT, week INTEGER, player_id TEXT, decision TEXT, decided_at TEXT);
+    CREATE TABLE player_verdicts (season TEXT NOT NULL, week INTEGER NOT NULL, player_id TEXT NOT NULL, decision TEXT NOT NULL, decided_at TEXT NOT NULL, PRIMARY KEY (season, week, player_id));
+    INSERT INTO flag_overrides VALUES ('a', 1, '2026', 1, 'p1', 'clear', 't1');
+    INSERT INTO player_verdicts VALUES ('2026', 1, 'p1', 'clear', 't1'), ('2026', 1, 'p2', 'clear', 't1');
+  `);
+  clearPlayerVerdict({ season: "2026", week: 1, playerId: "p1" }, db);
+  migrateOverridesToVerdicts(db); // what the next startup does
+  assert.deepEqual(
+    db.prepare("SELECT player_id FROM player_verdicts").all().map((r) => ({ ...r })),
+    [{ player_id: "p2" }],
+  );
 });
