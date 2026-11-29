@@ -104,7 +104,7 @@ export default function SettingsPage() {
             id="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="ex: leandromedeiros"
+            placeholder="ex: seu_username"
             className="min-w-0 flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-2 text-base outline-none transition-colors focus:border-ring"
           />
           <button
