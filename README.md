@@ -62,3 +62,7 @@ Outros comandos: `npm run build`, `npm start`, `npm run lint`, `npm run typechec
 Next.js 16, React 19, Tailwind CSS 4, TypeScript, SQLite.
 
 > Este projeto não é afiliado ao Sleeper.
+
+## Licença
+
+[MIT](LICENSE)
